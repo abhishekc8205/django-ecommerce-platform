@@ -1,3 +1,4 @@
+
 .env
 .env.local
 .env.*.local
@@ -6,6 +7,9 @@ venv/
 .venv/
 __pycache__/
 *.py[cod]
+
+# Docker
+*.log
 
 # Keep these in GitHub:
 # db.sqlite3
