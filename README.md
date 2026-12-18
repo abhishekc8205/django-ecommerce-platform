@@ -17,24 +17,32 @@ A small e-commerce project built with Django. It has separate buyer and seller f
 - Python
 - Django
 - Django REST Framework
-- SQLite for local development
+- PostgreSQL
 - Stripe for online payments
 
 ## Run the project
 
-You need Python 3.10 or later installed.
+For the Windows/local setup, you need Python 3.12 or later and Docker Desktop installed and running. The all-Docker setup requires Docker only.
 
 ### Quick start for Windows
 
-Run this one command from the project folder:
+Run this command from the project folder:
 
 ```powershell
 .\run_project.bat
 ```
 
-On the first run, it creates and activates `venv`, installs the required packages, applies database migrations, creates the local admin account if needed, and starts the server. Later runs reuse the same environment.
+The script starts PostgreSQL in Docker, creates a Python virtual environment, installs the packages, applies database migrations, creates the local admin account if needed, and starts the server. Later runs reuse the same environment and database.
 
 Then open <http://127.0.0.1:8000/>.
+
+### Run the whole app with Docker
+
+```bash
+docker compose up --build
+```
+
+This starts the web app and PostgreSQL. The app applies migrations on startup. Open <http://127.0.0.1:8000/>.
 
 ### Manual setup
 
@@ -42,6 +50,12 @@ Then open <http://127.0.0.1:8000/>.
 git clone https://github.com/abhishekc8205/django-ecommerce-platform.git
 cd django-ecommerce-platform
 python -m venv venv
+```
+
+Start PostgreSQL with Docker Compose before running Django locally:
+
+```bash
+docker compose up -d --wait db
 ```
 
 Activate the virtual environment:
@@ -56,7 +70,7 @@ Activate the virtual environment:
 source venv/bin/activate
 ```
 
-Install the packages and start the app:
+Install the packages, apply migrations, and start the app:
 
 ```bash
 pip install -r requirements.txt
@@ -76,7 +90,7 @@ When you use `run_project.bat`, the local admin account is:
 | --- | --- |
 | `admin` | `12345` |
 
-Use a different password before deploying the project anywhere public.
+This account is for local development only. Use a different password before deploying the project anywhere public.
 
 ## API
 

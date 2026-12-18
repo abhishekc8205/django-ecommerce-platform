@@ -7,6 +7,14 @@ cd /d "%~dp0"
 echo.
 echo Setting up Django E-Commerce Store...
 
+echo Starting PostgreSQL with Docker Compose...
+docker compose up -d --wait db
+if errorlevel 1 (
+    echo Failed to start PostgreSQL. Make sure Docker Desktop is installed and running.
+    pause
+    exit /b 1
+)
+
 REM Create the virtual environment only on the first run.
 if not exist "venv\Scripts\python.exe" (
     echo Creating virtual environment...
