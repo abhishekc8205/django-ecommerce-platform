@@ -3,6 +3,7 @@ import logging
 from django.conf import settings
 from django.contrib import messages
 from django.contrib.auth.decorators import login_required
+from django.db import transaction
 from django.db.models import Sum
 from django.shortcuts import render, redirect, get_object_or_404
 from django.urls import reverse
@@ -68,40 +69,41 @@ def checkout_initiate(request):
     total_price = sum(item.subtotal for item in cart_items)
     payment_method = request.POST.get('payment_method', 'stripe')
 
-    order = Order.objects.create(
-        user=request.user,
-        full_name=full_name,
-        address=address,
-        total_price=total_price,
-        payment_method=payment_method,
-    )
+    try:
+        with transaction.atomic():
+            order = Order.objects.create(
+                user=request.user,
+                full_name=full_name,
+                address=address,
+                total_price=total_price,
+                payment_method=payment_method,
+            )
 
-    for item in cart_items:
-        locked_price = (
-            item.variant.get_price if item.variant_id and item.variant
-            else item.product.price
-        )
-        OrderItem.objects.create(
-            order=order,
-            product=item.product,
-            variant=item.variant,
-            quantity=item.quantity,
-            price=locked_price
-        )
+            for item in cart_items:
+                locked_price = (
+                    item.variant.get_price if item.variant_id and item.variant
+                    else item.product.price
+                )
+                OrderItem.objects.create(
+                    order=order,
+                    product=item.product,
+                    variant=item.variant,
+                    quantity=item.quantity,
+                    price=locked_price
+                )
 
-    cart.items.all().delete()
+            if payment_method == 'cod':
+                order.is_paid = True
+                order.order_status = 'processing'
+                order.save(update_fields=['is_paid', 'order_status'])
+                order.deduct_stock_once()
+
+            cart.items.all().delete()
+    except ValueError as exc:
+        messages.error(request, str(exc))
+        return redirect('cart')
 
     if payment_method == 'cod':
-        try:
-            order.is_paid = True
-            order.order_status = 'processing'
-            order.save(update_fields=['is_paid', 'order_status'])
-            order.deduct_stock_once()
-        except ValueError as exc:
-            order.delete()
-            messages.error(request, str(exc))
-            return redirect('cart')
-
         messages.success(request, "Order placed with Cash on Delivery!")
         return redirect('order_detail', order_id=order.order_id)
 

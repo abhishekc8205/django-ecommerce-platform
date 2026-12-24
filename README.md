@@ -4,7 +4,7 @@ A role-based buyer/seller e-commerce application built with **Django** and **Dja
 
 **Live demo:** https://django-ecommerce-platform-zwqf.onrender.com/
 
-> Status: the core platform, PostgreSQL and Docker Compose setup below are implemented. Redis caching, Celery background tasks and CI/CD are in progress and listed under [Roadmap](#roadmap).
+> Status: the core platform, PostgreSQL, Redis and Celery email tasks are implemented. Redis caching and CI/CD remain on the [Roadmap](#roadmap).
 
 ---
 
@@ -67,6 +67,7 @@ A role-based buyer/seller e-commerce application built with **Django** and **Dja
 | Framework | Django 6.0, Django REST Framework 3.15 |
 | Auth | Session login (web UI), JWT via `djangorestframework-simplejwt` (API) |
 | Database | PostgreSQL 17 (via `psycopg` 3), run with Docker Compose |
+| Background tasks | Celery 5 with Redis broker and result backend |
 | Payments | Stripe Checkout, Cash on Delivery |
 | Images | Pillow |
 | Config | `python-dotenv` |
@@ -83,6 +84,7 @@ A role-based buyer/seller e-commerce application built with **Django** and **Dja
 4. On payment success (or COD confirmation) the order is marked paid or processing.
 5. Stock is deducted once, inside a transaction, guarded by `stock_deducted`.
 6. The buyer sees the order on the dashboard, and the seller sees it under **My sales**.
+7. Once an order is marked paid, a post-commit Celery task sends its confirmation. Later order status changes queue separate notifications after commit.
 
 ---
 
@@ -167,8 +169,8 @@ pip install -r requirements.txt
 copy .env.template .env          # Windows
 # cp .env.template .env          # macOS / Linux / WSL
 
-# 5. start PostgreSQL (Docker Compose)
-docker compose up -d --wait db
+# 5. start PostgreSQL and Redis (Docker Compose)
+docker compose up -d --wait db redis
 
 # 6. set up the database and an admin user
 python manage.py migrate
@@ -179,6 +181,20 @@ python manage.py runserver
 ```
 
 Open http://127.0.0.1:8000/.
+
+In another Windows terminal, run the worker:
+
+```powershell
+celery -A project worker --loglevel=info --pool=solo
+```
+
+The `solo` pool avoids Celery's prefork/multiprocessing worker pool, which is not supported on Windows. Linux production workers use the default prefork pool:
+
+```bash
+celery -A project worker --loglevel=info
+```
+
+For real email delivery, set `EMAIL_BACKEND` to Django's SMTP backend and provide the SMTP host, port, TLS/SSL mode, username, password and sender in `.env`. The default console backend prints generated messages in the worker output.
 
 **Windows shortcut:** `run_project.bat` starts PostgreSQL with Docker Compose, creates the virtual environment, installs packages, runs migrations and starts the server. It also creates a local demo admin account. That account is for local development only, so change its password or remove that line before deploying.
 
@@ -195,9 +211,16 @@ Copy `.env.template` to `.env` and fill in your own values. Never commit `.env`.
 | `DB_USER` | `ecommerce` | PostgreSQL user |
 | `DB_PASSWORD` | `ecommerce` | PostgreSQL password (change it outside local development) |
 | `DB_HOST` | `localhost` | Database host. Docker Compose sets it to `db` for the web container |
-| `DB_PORT` | `5432` | Database port |
+| `DB_PORT` | `5433` on the host (`5432` inside Compose) | PostgreSQL port |
 | `STRIPE_PUBLISHABLE_KEY` | placeholder | Stripe publishable key (test mode is fine) |
 | `STRIPE_SECRET_KEY` | placeholder | Stripe secret key |
+| `CELERY_BROKER_URL` | `redis://localhost:6379/0` | Redis broker (database 0) |
+| `CELERY_RESULT_BACKEND` | `redis://localhost:6379/1` | Redis result backend (database 1) |
+| `EMAIL_BACKEND` | Django console backend | Email backend; use Django SMTP backend for delivery |
+| `EMAIL_HOST`, `EMAIL_PORT` | `localhost`, `25` | SMTP server address |
+| `EMAIL_USE_TLS`, `EMAIL_USE_SSL` | `False`, `False` | SMTP transport security |
+| `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` | empty | SMTP credentials |
+| `DEFAULT_FROM_EMAIL` | `webmaster@localhost` | Sender address |
 
 Without Stripe keys, **Cash on Delivery** still works.
 
@@ -209,24 +232,31 @@ Without Stripe keys, **Cash on Delivery** still works.
 docker compose up --build
 ```
 
-This starts two services:
-- **db**: PostgreSQL 17 with a health check and a persistent `postgres_data` volume.
-- **web**: the Django app, which waits for a healthy database, applies migrations and serves at http://localhost:8000.
+This starts four services:
+- **db**: PostgreSQL 17 with a health check and the existing external `postgres_data` volume, preserving its records. It is published on host port 5433 to avoid colliding with a local PostgreSQL service on 5432.
+- **redis**: Redis 7 with AOF persistence, a health check and a persistent `redis_data` volume. Its port is published on localhost for host-based development.
+- **web**: Django waits for healthy PostgreSQL and Redis, applies migrations and serves at http://localhost:8000.
+- **celery_worker**: Linux prefork Celery worker, started after PostgreSQL and Redis are healthy.
 
 To stop everything, run `docker compose down`. Add `-v` to also delete the database volume.
+
+For Windows local development with Django running on the host, start dependencies using `docker compose up -d --wait db redis`; verify Redis with `docker compose exec redis redis-cli ping`. Celery uses Redis DB 0 for queued messages and DB 1 for task results. The order model signals enqueue only actual payment and status transitions, using `transaction.on_commit()`; SMTP transient failures are retried up to five times with exponential backoff and logged by the worker.
 
 ---
 
 ## Tests
 
 ```bash
-docker compose up -d --wait db
+docker compose up -d --wait db redis
 python manage.py test
 ```
 
 Django creates a temporary test database in PostgreSQL. Current tests cover:
 - Checkout rejects orders that exceed available stock.
 - A paid order deducts stock exactly once and updates the order status.
+- Confirmation mail is queued only after a paid transition commits; rolled-back commits do not queue it.
+- Repeated status saves do not enqueue duplicate status notifications.
+- Email tasks send messages and retry temporary SMTP failures.
 
 ---
 
@@ -234,9 +264,7 @@ Django creates a temporary test database in PostgreSQL. Current tests cover:
 
 These items are in progress and are **not yet in the main branch**. They will be ticked off as they are merged.
 
-- [ ] **Redis caching** for the product list, with invalidation when a product changes
-- [ ] **Celery + Redis** background task that sends an order-confirmation email, with retries, queued after the order transaction commits
-- [ ] **Docker Compose services** for Redis and the Celery worker (PostgreSQL is already in Compose)
+- [ ] Redis caching for the product list, with invalidation when a product changes
 - [ ] **GitHub Actions CI/CD** that runs the tests on every push and deploys to Render on merge to `main`
 - [ ] **Stripe webhook** so payment is confirmed server-side even if the buyer closes the browser
 - [ ] **gunicorn** instead of the development server in the container
